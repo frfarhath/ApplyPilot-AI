@@ -1,0 +1,70 @@
+{
+  "name": "WF-01 - Job Discovery",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a19e0329-d32f-4d83-993c-fb3561dda4f7",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/pipeline/discover",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "REPLACE_WITH_YOUR_BACKEND_API_KEY_IF_API_KEY_IS_CONFIGURED"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "15aa79ba-5d23-4c16-8ac7-5f0266380e14",
+      "name": "Call ApplyPilot backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Call ApplyPilot backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Colombo"
+  },
+  "versionId": "1f9807d5-0c62-4b85-8400-0eed288b1219",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "id": "390db0a1-9c8a-4ce8-8c54-c9ad16d98fef"
+}

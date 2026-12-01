@@ -1,0 +1,70 @@
+{
+  "name": "WF-04 - CV Selection and Application Preparation",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a2a729f6-4eb1-4798-a6fb-54ba0c65c364",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/pipeline/prepare?limit=10&prepare_materials=true",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "REPLACE_WITH_YOUR_BACKEND_API_KEY_IF_API_KEY_IS_CONFIGURED"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "10a0b63e-177a-4bee-9bd6-e4a89fb58380",
+      "name": "Call ApplyPilot backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Call ApplyPilot backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Colombo"
+  },
+  "versionId": "d9737436-6304-43c9-bcf0-057862081375",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "id": "e25a8856-dec2-47dc-80ef-cfd6c7e75b68"
+}

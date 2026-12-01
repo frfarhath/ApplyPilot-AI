@@ -1,0 +1,70 @@
+{
+  "name": "WF-03 - Eligibility and Matching",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "51507e4f-1767-46e3-bb44-cde674c18670",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/pipeline/match?limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "REPLACE_WITH_YOUR_BACKEND_API_KEY_IF_API_KEY_IS_CONFIGURED"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "451c0e7a-d971-4a00-bdb0-46a88257dda1",
+      "name": "Call ApplyPilot backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Call ApplyPilot backend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Colombo"
+  },
+  "versionId": "71fb246e-87e5-4bc3-b585-c5614f4bf88c",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "id": "49f2ae67-979c-4a99-a76b-865f58fa826b"
+}

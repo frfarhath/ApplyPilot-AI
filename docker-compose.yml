@@ -1,0 +1,29 @@
+﻿services:
+  db:
+    restart: unless-stopped
+    image: postgres:16-alpine
+    # Keep the remaining existing settings unchanged
+
+  backend:
+    restart: unless-stopped
+    build: ./backend
+    # Keep the remaining existing settings unchanged
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://applypilot:${APPLYPILOT_REPAIR_DB_PASSWORD}@db:5432/applypilot
+      OLLAMA_BASE_URL: http://172.17.0.1:11434
+      CV_STORAGE_DIR: /data/cvs
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - applypilot_repair_cv_data:/data/cvs
+
+volumes:
+  applypilot_repair_pgdata:
+    name: applypilot_repair_pgdata
+  applypilot_repair_cv_data:
+    name: applypilot_repair_cv_data

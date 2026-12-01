@@ -1,0 +1,46 @@
+{
+  "backend_base_url_from_n8n": "http://host.docker.internal:8000/api/v1",
+  "auth_header": "x-api-key",
+  "workflows": [
+    {
+      "file": "WF-01-job-discovery.json",
+      "name": "WF-01 - Job Discovery",
+      "endpoint": "/pipeline/discover"
+    },
+    {
+      "file": "WF-02-job-processing.json",
+      "name": "WF-02 - Job Processing",
+      "endpoint": "/pipeline/process?limit=100"
+    },
+    {
+      "file": "WF-03-job-matching.json",
+      "name": "WF-03 - Eligibility and Matching",
+      "endpoint": "/pipeline/match?limit=100"
+    },
+    {
+      "file": "WF-04-application-preparation.json",
+      "name": "WF-04 - CV Selection and Application Preparation",
+      "endpoint": "/pipeline/prepare?limit=10&prepare_materials=true"
+    },
+    {
+      "file": "WF-05-notifications.json",
+      "name": "WF-05 - Notifications and Follow-ups",
+      "endpoint": "/pipeline/notify"
+    }
+  ],
+  "master_workflows": [
+    {
+      "file": "WF-00-complete-pipeline-manual.json",
+      "trigger": "manual"
+    },
+    {
+      "file": "WF-06-complete-pipeline-daily.json",
+      "trigger": "daily at 08:00 Asia/Colombo; inactive by default"
+    }
+  ],
+  "safety": {
+    "automatic_application_submission": false,
+    "cv_rewriting": false,
+    "human_review_required": true
+  }
+}
