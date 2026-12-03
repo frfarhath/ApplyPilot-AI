@@ -1,3 +1,5 @@
+# \backend\app\services\notifications.py
+
 # backend/app/services/notifications.py
 """WF-05: in-app + email notifications."""
 import logging

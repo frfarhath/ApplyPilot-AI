@@ -1,3 +1,5 @@
+# \backend\app\core\errors.py
+
 # backend/app/core/errors.py
 class AppError(Exception):
     """Domain error mapped to an HTTP response in app.main."""

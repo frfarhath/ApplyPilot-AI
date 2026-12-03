@@ -1,3 +1,5 @@
+# \backend\app\api\routes\cvs.py
+
 # backend/app/api/routes/cvs.py
 """CV upload / list / preview. CV contents are read-only: no generation, no rewriting."""
 import logging

@@ -1,3 +1,5 @@
+# \backend\app\services\cv_parser.py
+
 # backend/app/services/cv_parser.py
 """Read-only CV handling: text extraction + skill detection. CVs are never rewritten."""
 import re

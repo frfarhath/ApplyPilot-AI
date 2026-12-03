@@ -1,3 +1,5 @@
+# \backend\app\services\pipeline.py
+
 # backend/app/services/pipeline.py
 """Orchestration helpers used by the n8n-facing endpoints and by manual imports."""
 import logging

@@ -1,13 +1,23 @@
 ﻿services:
   db:
-    restart: unless-stopped
     image: postgres:16-alpine
-    # Keep the remaining existing settings unchanged
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: applypilot
+      POSTGRES_PASSWORD: ${APPLYPILOT_REPAIR_DB_PASSWORD:?Database password missing from root .env}
+      POSTGRES_DB: applypilot
+    volumes:
+      - applypilot_repair_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U applypilot -d applypilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   backend:
-    restart: unless-stopped
     build: ./backend
-    # Keep the remaining existing settings unchanged
+    restart: unless-stopped
     env_file:
       - ./backend/.env
     environment:
@@ -24,6 +34,8 @@
 
 volumes:
   applypilot_repair_pgdata:
+    external: true
     name: applypilot_repair_pgdata
   applypilot_repair_cv_data:
+    external: true
     name: applypilot_repair_cv_data

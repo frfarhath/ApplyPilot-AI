@@ -1,3 +1,5 @@
+# \backend\app\api\routes\pipeline.py
+
 # backend/app/api/routes/pipeline.py
 """Endpoints designed to be called by n8n workflows WF-01 ... WF-05."""
 from fastapi import APIRouter, Depends, Query

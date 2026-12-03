@@ -1,3 +1,5 @@
+# \backend\app\services\connectors.py
+
 # backend/app/services/connectors.py
 """Job discovery connectors.
 

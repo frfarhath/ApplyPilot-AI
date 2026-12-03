@@ -1,3 +1,5 @@
+# \backend\app\services\cv_selector.py
+
 # backend/app/services/cv_selector.py
 """WF-04 (part 1): pick the best EXISTING CV for a job. Never edits or generates a CV."""
 import logging

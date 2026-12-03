@@ -1,3 +1,5 @@
+# \backend\app\services\preparation.py
+
 
 """WF-04 (part 2): cover letters, emails and answers grounded in verified facts only."""
 
