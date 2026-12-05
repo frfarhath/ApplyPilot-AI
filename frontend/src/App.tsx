@@ -881,10 +881,11 @@ function App() {
           )}
 
           {page === "applications" && (
-            <ApplicationsPage
+           <ApplicationsPage
               apps={applications}
               onOpen={setSelectedApp}
               onRefresh={refresh}
+              onError={setError}
             />
           )}
 
@@ -2045,7 +2046,7 @@ function JobDetailModal({
    APPLICATIONS
 ------------------------------------------------------- */
 
-function ApplicationsPage({ apps, onOpen, onRefresh }: any) {
+function ApplicationsPage({ apps, onOpen, onRefresh, onError }: any) {
   const [filter, setFilter] = useState("all");
 
   const shown = apps.filter(
@@ -2178,13 +2179,13 @@ function ApplicationsPage({ apps, onOpen, onRefresh }: any) {
                   className="btn danger small application-delete"
                   type="button"
                   onClick={async e => {
-                    e.stopPropagation();
+                  e.stopPropagation();
                     if (!window.confirm(`Delete the application for ${a.job_title} at ${a.company}?`)) return;
                     try {
                       await api(`/applications/${a.id}`, { method: "DELETE" });
                       await onRefresh();
                     } catch (error) {
-                      window.alert(error instanceof Error ? error.message : "Could not delete application.");
+                      onError(error instanceof Error ? error.message : "Could not delete application.");
                     }
                   }}
                 >

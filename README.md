@@ -12,15 +12,16 @@ ApplyPilot discovers jobs from permitted sources, filters them for a Sri Lanka-b
 | Area | What it does |
 |---|---|
 | **Discovery** | Himalayas public API, Greenhouse and Lever public boards, RSS/Atom feeds, and manual import (LinkedIn jobs/posts are *manual paste only* — no scraping) |
-| **Processing** | HTML clean-up, de-duplication (company+title hash and canonical URL), LLM-based requirement extraction (skills, years, qualifications) |
-| **Eligibility** | Rule-based checks for region locks, citizenship/work-authorisation, on-site roles; local LLM is only used when the rules are inconclusive |
+| **Processing** | HTML clean-up, de-duplication (company+title hash and canonical URL), quick rule-based pre-filter, LLM requirement extraction (skills, years, qualifications) |
+| **Eligibility** | Rule-based checks for region locks, citizenship/work-authorisation, on-site roles; the local LLM is used only when the rules are inconclusive |
 | **Matching** | Weighted score: skills 50%, title 20%, experience 15%, qualifications 15%; skill-gap list and deterministic explanation |
-| **CV selection** | Ranks your uploaded CVs by required/preferred skill coverage (65%) and embedding similarity (35%) |
+| **CV selection** | Ranks your uploaded CVs by required/preferred skill coverage (65%) and embedding similarity (35%); you can override the choice |
 | **Preparation** | Cover letter, email draft and answers built only from your profile + selected CV; a grounding check flags unverified numbers and skills |
 | **Human review** | Edit, approve or reject drafts; the employer link unlocks only after approval; you confirm manual submission |
+| **Application tracker** | Status, review state, follow-up date, notes, event history; applications can be deleted from the tracker |
 | **Optional employer email** | Off by default. Sends the *approved* email with the selected **PDF** CV, with an atomic send-claim and an "uncertain" state so nothing is ever double-sent |
-| **Automation** | Database-backed pipeline runs with leases, per-job retries with exponential back-off, stage time budgets, and run history |
-| **Notifications** | In-app panel plus optional email digest, follow-up reminders |
+| **Automation** | Database-backed pipeline runs with leases, per-job retries with exponential back-off, stage time budgets, run history and failed-job retry |
+| **Notifications** | In-app panel plus optional email digest and follow-up reminders |
 
 ## Architecture
 
@@ -69,6 +70,18 @@ n8n/                 WF-00 … WF-06 workflow JSON files
 ### Prerequisites
 Docker Desktop, Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js 20+.
 
+### Ports used (keep these consistent)
+
+| Service | Port |
+|---|---|
+| Backend API | **8000** |
+| Frontend dev server | 5173 |
+| n8n | 5678 |
+| PostgreSQL | 5432 |
+| Ollama | 11434 |
+
+The n8n workflows call `http://host.docker.internal:8000/api/v1`, so the frontend proxy must point to the same backend port (see step 5).
+
 ### 1. Start the services
 ```bash
 docker compose up -d db ollama backend
@@ -104,23 +117,39 @@ uv sync
 uv run python scripts/migrate.py --dry-run
 uv run python scripts/migrate.py
 ```
+The backend refuses to start on PostgreSQL until migration `0001` is applied.
 
-### 4. Run the API
+### 4. Run the API (only if you are not using the Docker backend)
 ```bash
 uv run uvicorn app.main:app --reload --port 8000
 ```
 Swagger UI: `http://localhost:8000/docs` · Health: `http://localhost:8000/health`
 
 ### 5. Run the frontend
+Create `frontend/.env.example` (and copy it to `frontend/.env`):
+```env
+VITE_API_BASE_URL=/api/v1
+```
+Make sure the proxy in `frontend/vite.config.ts` points at the backend port:
+```ts
+const backendProxy = {
+  target: "http://127.0.0.1:8000",
+  changeOrigin: true,
+  secure: false
+};
+```
+Then:
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open `http://127.0.0.1:5173`. The dev server proxies `/api` and `/health` to the backend — make sure `backendProxy.target` in `vite.config.ts` matches the port your backend uses.
+Open `http://127.0.0.1:5173`. If you set `API_KEY` in the backend, paste the same key under **Settings & connection** in the UI.
 
 ### 6. Import the n8n workflows (optional)
-Open `http://localhost:5678`, import the JSON files from `n8n/` (all are imported **inactive**), set the `x-api-key` header if you enabled `API_KEY`, and run **WF-01 → WF-05** manually first. Activate **WF-06** (daily 08:00, Asia/Colombo) only after a full manual run succeeds.
+Open `http://localhost:5678`, import the JSON files from `n8n/` (all are imported **inactive**), set the `x-api-key` header in each HTTP node if you enabled `API_KEY`, and run **WF-01 → WF-05** manually first. Activate **WF-06** (daily 08:00, Asia/Colombo) only after a full manual run succeeds.
+
+Note: the process stage is called with `limit=5` in the workflows to keep CPU-only Ollama runs short; the backend allows up to 200 per call and loops while `has_more` is true.
 
 ## First-run checklist
 1. Fill in **Candidate profile** (name, summary, skills, verified facts, target titles).
@@ -135,7 +164,7 @@ Open `http://localhost:5678`, import the JSON files from `n8n/` (all are importe
 | `/api/v1/profile` | Candidate profile |
 | `/api/v1/cvs` | Upload / preview / activate / delete CVs (content is read-only) |
 | `/api/v1/jobs` | List, manual import, re-analyse, dismiss, save, CV override |
-| `/api/v1/applications` | Prepare, edit, approve/reject, recipient, email, mark submitted, track |
+| `/api/v1/applications` | Prepare, edit, approve/reject, recipient, email, mark submitted, track, delete |
 | `/api/v1/notifications` | In-app notifications |
 | `/api/v1/dashboard` | Summary counters and top matches |
 | `/api/v1/pipeline` | Discover/process/match/prepare/notify, runs, status, settings, retry |
@@ -147,6 +176,19 @@ uv run pytest
 ```
 Tests use in-memory SQLite and a fake LLM, so no model or database is required.
 
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| **"Method Not Allowed"** when deleting an application (or any new action) | The process answering your frontend's proxy port is an older backend. Open `/docs` on that port and check the route exists, then rebuild: `docker compose up -d --build --force-recreate backend`. Make sure `vite.config.ts` targets that same port and restart `npm run dev`. |
+| "Cannot reach ApplyPilot" in the UI | Backend not running, or the Vite proxy port does not match the backend port. |
+| `401 Invalid or missing X-API-Key` | `API_KEY` is set in the backend `.env`; enter the same key in **Settings & connection**. |
+| Backend exits with "migration 0001 is not applied" | Run `uv run python scripts/migrate.py` against your database. |
+| Scheduled run shows `skipped: disabled` | Scheduled automation is off by default (`pipeline_settings.enabled = false`). |
+| Pipeline run stuck "running" | Run and stage leases expire automatically (60 / 30 minutes) and are marked `abandoned`. |
+| Employer email refused: "not a PDF" | Upload a PDF version of the CV and select it for that job. |
+| Ollama timeouts | Use a smaller model or lower per-call limits; stage calls stop at their time budget and continue in the next call. |
+
 ## Safety principles
 - **Human approval is mandatory.** No endpoint submits an application.
 - **No fabricated facts.** Drafts use only the profile and selected CV; numbers and known skills not found in those sources are flagged before approval.
@@ -154,6 +196,7 @@ Tests use in-memory SQLite and a fake LLM, so no model or database is required.
 - **Permitted sources only.** LinkedIn content is imported manually.
 - **Safe email.** Disabled by default; a send is claimed atomically and an unknown outcome becomes `uncertain` and needs your explicit decision.
 - **Local-first.** Your data and the LLM stay on your machine.
+- **Keep secrets out of Git.** Do not commit `backend/.env`, `data/cvs/` (your real CVs) or a real API key inside workflow JSON files.
 
 ## Known limitations
 - Scanned/image-only PDFs are rejected (no OCR).
@@ -166,4 +209,3 @@ Tests use in-memory SQLite and a fake LLM, so no model or database is required.
 - Richer analytics (response rates, time-to-reply)
 - More permitted job sources
 - Interview-prep notes per application
-

@@ -90,6 +90,14 @@ def email_config():
 @router.delete("/{app_id}", status_code=204)
 def delete_application(app_id: int, db: Session = Depends(get_db)):
     app = _app(db, app_id)
+
+    if app.email_status in (EmailStatus.SENDING, EmailStatus.UNCERTAIN):
+        raise AppError(
+            409,
+            "This application has an email in progress or with an unknown "
+            "delivery outcome. Resolve it before deleting.",
+        )
+
     db.delete(app)
     db.commit()
 
