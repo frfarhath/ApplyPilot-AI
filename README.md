@@ -1,131 +1,169 @@
-ApplyPilot AI
-A local-first AI career co-pilot for job discovery, eligibility screening, explainable matching, CV recommendation, application preparation and tracking.
-ApplyPilot prepares and organizes applications. It does not automatically submit applications. The candidate reviews materials, approves them, opens the employer's application page and confirms manual submission.
+# ApplyPilot AI
 
-Problem and solution
-Job seekers often search across multiple job boards, compare requirements manually, maintain several CV versions, rewrite similar application messages and track application progress in separate places. ApplyPilot consolidates these activities in one workspace.
+**A local-first, human-in-the-loop job-application assistant.**
+ApplyPilot discovers jobs from permitted sources, filters them for a Sri Lanka-based candidate, scores them against your profile, picks the best of *your own existing CVs*, and prepares grounded application drafts — then stops and waits for **you** to review, approve and submit.
 
-The system discovers jobs from supported public sources or manual entries, normalizes listings, extracts requirements, evaluates eligibility, calculates a weighted match score, recommends an existing CV, prepares draft materials using local Ollama models and records the candidate's review and application progress.
-Features evidenced in the source
-Feature	Implementation
-Job discovery	Himalayas, configured Greenhouse boards, configured Lever companies, RSS and manual import
-Processing	Requirement extraction and duplicate handling
-Eligibility	Rule-based location/title/experience checks
-Matching	Weighted score, component breakdown, matched skills and gaps
-CV library	PDF/DOCX upload, text and skill extraction
-CV selection	Job/CV comparison with optional embedding similarity
-Preparation	Ollama-assisted cover-letter/email/question drafting
-Grounding	Heuristic warnings for potentially unsupported claims
-Review	Edit, approve, reject and state guards
-Optional email	SMTP with recipient confirmation and delivery state
-Tracking	Manual submission confirmation, follow-up and outcomes
-Automation	Six n8n workflow definitions
+> ApplyPilot never submits an application by itself, never rewrites or generates a CV, and never invents facts about you.
 
+---
 
-Architecture
+## Features
+
+| Area | What it does |
+|---|---|
+| **Discovery** | Himalayas public API, Greenhouse and Lever public boards, RSS/Atom feeds, and manual import (LinkedIn jobs/posts are *manual paste only* — no scraping) |
+| **Processing** | HTML clean-up, de-duplication (company+title hash and canonical URL), LLM-based requirement extraction (skills, years, qualifications) |
+| **Eligibility** | Rule-based checks for region locks, citizenship/work-authorisation, on-site roles; local LLM is only used when the rules are inconclusive |
+| **Matching** | Weighted score: skills 50%, title 20%, experience 15%, qualifications 15%; skill-gap list and deterministic explanation |
+| **CV selection** | Ranks your uploaded CVs by required/preferred skill coverage (65%) and embedding similarity (35%) |
+| **Preparation** | Cover letter, email draft and answers built only from your profile + selected CV; a grounding check flags unverified numbers and skills |
+| **Human review** | Edit, approve or reject drafts; the employer link unlocks only after approval; you confirm manual submission |
+| **Optional employer email** | Off by default. Sends the *approved* email with the selected **PDF** CV, with an atomic send-claim and an "uncertain" state so nothing is ever double-sent |
+| **Automation** | Database-backed pipeline runs with leases, per-job retries with exponential back-off, stage time budgets, and run history |
+| **Notifications** | In-app panel plus optional email digest, follow-up reminders |
+
+## Architecture
+
 ```mermaid
-flowchart TD
- UI[React + TypeScript + Vite] <-->|HTTP JSON| API[FastAPI]
- API --> DB[(PostgreSQL)]
- API --> S[Domain services]
- S --> J[Public job sources]
- S --> O[Ollama local models]
- S --> F[CV file storage]
- N[n8n workflows] --> API
- S --> E[Optional SMTP]
- C[Candidate] -->|Manual submission| W[Employer website]
+flowchart LR
+    UI[React + Vite UI] -->|REST /api/v1| API[FastAPI backend]
+    N8N[n8n workflows] -->|REST /pipeline/*| API
+    API --> DB[(PostgreSQL)]
+    API -->|chat + embeddings| OLL[Ollama<br/>llama3.1:8b / nomic-embed-text]
+    API -->|public APIs / feeds| SRC[Himalayas · Greenhouse · Lever · RSS]
+    API -->|optional SMTP| MAIL[Email]
 ```
-Technology stack
-- Frontend: React 18, TypeScript 5.7, Vite 6, lucide-react.
-- Backend: Python, FastAPI, Uvicorn, Pydantic 2.
-- Persistence: SQLAlchemy 2, PostgreSQL 16, psycopg.
-- Local AI: Ollama chat model (default llama3.1:8b) and embedding model (default nomic-embed-text).
-- Documents: pypdf, python-docx, python-multipart.
-- Connectors: httpx, BeautifulSoup, feedparser.
-- Automation: n8n.
-- Runtime/testing: Docker Compose, uv, pytest.
-The supplied source does not establish use of LangChain, LangGraph, a vector database or a cloud LLM provider.
-Repository structure
-backend/app/
-├── main.py
-├── models.py
-├── schemas.py
-├── api/router.py
-├── api/routes/
-├── core/
-└── services/
-backend/tests/
-backend/workflows/
-frontend/src/
-docker-compose.yml
-Local setup
-Prerequisites: Python 3.11+, uv, Node.js/npm, PostgreSQL, Docker Compose if using containers, and Ollama if using local AI functions.
 
-Backend (PowerShell):
+Pipeline stages (each is one n8n workflow and one backend endpoint):
+
+`WF-01 Discover → WF-02 Process → WF-03 Match → WF-04 Prepare → WF-05 Notify → (you) Review → Approve → Submit manually`
+
+## Tech stack
+
+- **Backend:** Python 3.11+, FastAPI, SQLAlchemy 2, Pydantic v2, psycopg 3, httpx, pypdf, python-docx, BeautifulSoup, feedparser
+- **Database:** PostgreSQL (SQLite in-memory for tests); versioned SQL migrations
+- **AI:** Ollama only (chat model `llama3.1:8b`, embeddings `nomic-embed-text`) — everything runs locally
+- **Orchestration:** n8n (Docker)
+- **Frontend:** React 18, TypeScript, Vite, lucide-react
+- **Tooling:** uv, npm, pytest, Docker Compose
+
+## Repository layout
+
+```
+backend/
+  app/
+    api/routes/      profile, cvs, jobs, applications, notifications, dashboard, pipeline
+    core/            config, database, security (optional API key), errors
+    services/        connectors, processing, eligibility, matching, cv_selector,
+                     preparation, employer_email, notifications, automation, ollama
+    models.py  schemas.py  main.py
+  migrations/        0001_pipeline_automation.up.sql / .down.sql
+  scripts/migrate.py
+  tests/
+frontend/            React + TypeScript + Vite UI
+n8n/                 WF-00 … WF-06 workflow JSON files
+```
+
+## Getting started
+
+### Prerequisites
+Docker Desktop, Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js 20+.
+
+### 1. Start the services
+```bash
+docker compose up -d db ollama backend
+docker compose exec ollama ollama pull llama3.1:8b
+docker compose exec ollama ollama pull nomic-embed-text
+```
+
+### 2. Configure the backend
+Create `backend/.env` (all values are optional except the database):
+```env
+DATABASE_URL=postgresql+psycopg://applypilot:applypilot@localhost:5432/applypilot
+API_KEY=                      # leave empty to disable auth
+CORS_ORIGINS=http://localhost:5173
+OLLAMA_BASE_URL=http://localhost:11434
+CANDIDATE_COUNTRY=Sri Lanka
+GREENHOUSE_BOARDS=            # comma-separated board slugs you are allowed to use
+LEVER_COMPANIES=
+RSS_FEEDS=
+# Optional email (notifications + employer email)
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_USE_TLS=true
+NOTIFY_EMAIL_TO=
+EMPLOYER_EMAIL_ENABLED=false
+```
+
+### 3. Apply database migrations
+```bash
 cd backend
 uv sync
-Copy-Item .env.example .env
-# Configure local values in .env; never commit this file.
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-Frontend:
+uv run python scripts/migrate.py --dry-run
+uv run python scripts/migrate.py
+```
+
+### 4. Run the API
+```bash
+uv run uvicorn app.main:app --reload --port 8000
+```
+Swagger UI: `http://localhost:8000/docs` · Health: `http://localhost:8000/health`
+
+### 5. Run the frontend
+```bash
 cd frontend
-npm ci
-Copy-Item .env.example .env
+npm install
 npm run dev
-Open the local URL printed by Vite (the supplied screenshots show 127.0.0.1:5173). Backend health is available at /health; API documentation at /docs.
+```
+Open `http://127.0.0.1:5173`. The dev server proxies `/api` and `/health` to the backend — make sure `backendProxy.target` in `vite.config.ts` matches the port your backend uses.
 
-Docker Compose defines PostgreSQL and backend only. It references an external named volume and a root-level database password variable. Validate before running:
-docker compose config
-docker compose up --build -d
-docker compose ps
-Run frontend and n8n separately. Ensure external volumes and environment variables exist.
-Configuration
-Use the supplied .env.example files as the exact variable-name reference. Important settings include database URL, CORS origins, API-key protection, Ollama URL/model/embedding model/timeout, scoring thresholds and weights, source configuration and optional SMTP settings. Never publish real .env files or credentials. Rotate any credential that may have been included in a shared archive.
+### 6. Import the n8n workflows (optional)
+Open `http://localhost:5678`, import the JSON files from `n8n/` (all are imported **inactive**), set the `x-api-key` header if you enabled `API_KEY`, and run **WF-01 → WF-05** manually first. Activate **WF-06** (daily 08:00, Asia/Colombo) only after a full manual run succeeds.
 
-Default settings in backend/app/core/config.py: Ollama http://localhost:11434, chat model llama3.1:8b, embedding model nomic-embed-text, timeout 300 seconds, match threshold 60, preparation threshold 70, title threshold 0.6, weights 0.50/0.20/0.15/0.15 for skills/title/experience/qualifications.
-API overview
-All application routes are included under /api/v1; router-level API-key dependency is configured in backend/app/api/router.py.
-Area	Endpoints
-Profile	GET/PUT /api/v1/profile
-CVs	POST/GET /api/v1/cvs, GET/PATCH/DELETE /api/v1/cvs/{id}, GET /{id}/file, GET /{id}/text
-Jobs	GET /api/v1/jobs, POST /ingest, POST /manual, GET /{id}, POST /{id}/reanalyze, /dismiss, /save, /select-cv, PATCH /{id}/cv
-Pipeline	POST /api/v1/pipeline/discover, /process, /match, /prepare, /notify
-Applications	GET /api/v1/applications, POST /prepare, POST /{id}/approve, /reject, /apply-link, /mark-submitted, PATCH /{id}/materials, /status, /tracking, /recipient
-Notifications	GET /api/v1/notifications, /unread-count, POST /read-all, POST /{id}/read
-Dashboard	GET /api/v1/dashboard
+## First-run checklist
+1. Fill in **Candidate profile** (name, summary, skills, verified facts, target titles).
+2. Upload at least one **CV** (PDF or DOCX; use PDF if you want employer email).
+3. Run the pipeline from the Overview page (or import a job manually).
+4. Review a draft → resolve grounding warnings → **Approve** → open the employer page and submit yourself → click **I submitted manually**.
 
+## API overview
 
-Use /docs and backend/app/schemas.py for exact request and response contracts.
-n8n workflows
-- WF-00: manual complete pipeline.
-- WF-01: job discovery.
-- WF-02: job processing.
-- WF-03: job matching.
-- WF-04: application preparation.
-- WF-05: notifications.
-- WF-06: daily complete pipeline.
-Import the JSON files in backend/workflows/, configure local backend URL and credentials, inspect each workflow, then validate manual execution before enabling schedules.
-Testing
+| Prefix | Purpose |
+|---|---|
+| `/api/v1/profile` | Candidate profile |
+| `/api/v1/cvs` | Upload / preview / activate / delete CVs (content is read-only) |
+| `/api/v1/jobs` | List, manual import, re-analyse, dismiss, save, CV override |
+| `/api/v1/applications` | Prepare, edit, approve/reject, recipient, email, mark submitted, track |
+| `/api/v1/notifications` | In-app notifications |
+| `/api/v1/dashboard` | Summary counters and top matches |
+| `/api/v1/pipeline` | Discover/process/match/prepare/notify, runs, status, settings, retry |
+
+## Testing
+```bash
 cd backend
-uv sync
-uv run pytest -q
-The archive contains tests/test_units.py, tests/test_api_flow.py and tests/conftest.py. Test existence is not proof of a passing run. Record actual output before publishing a pass count.
-Security and limitations
-- Protect API keys, SMTP credentials, database passwords and CV files.
-- API-key protection is not full user-account authentication or role-based authorization.
-- CVs contain personal information; protect local storage and backups.
-- Job sources can change or become unavailable.
-- Extracted job requirements and CV skills may be incomplete.
-- Match scores are heuristics, not hiring probabilities.
-- Grounding warnings are heuristic, not a guarantee of factual correctness.
-- OCR for scanned/image-only PDFs is not established by the supplied parser.
-- Compose does not define frontend or n8n services.
-- Production readiness and measured AI quality have not been established.
-Screenshots
-Place the supplied original screenshots under screenshots/ using these names:
-- applypilot-overview.png
-- applypilot-discover-jobs.png
-- applypilot-best-matches.png
-- applypilot-applications.png
-- applypilot-cv-library.png
-The screenshots show empty-state counters. They evidence UI structure, not successful populated pipeline results.
+uv run pytest
+```
+Tests use in-memory SQLite and a fake LLM, so no model or database is required.
+
+## Safety principles
+- **Human approval is mandatory.** No endpoint submits an application.
+- **No fabricated facts.** Drafts use only the profile and selected CV; numbers and known skills not found in those sources are flagged before approval.
+- **CVs are never modified or generated.** ApplyPilot only chooses between files you uploaded.
+- **Permitted sources only.** LinkedIn content is imported manually.
+- **Safe email.** Disabled by default; a send is claimed atomically and an unknown outcome becomes `uncertain` and needs your explicit decision.
+- **Local-first.** Your data and the LLM stay on your machine.
+
+## Known limitations
+- Scanned/image-only PDFs are rejected (no OCR).
+- Employer email only attaches PDF CVs.
+- Eligibility rules are tuned for a Sri Lanka-based remote candidate.
+- Scheduled automation is locked in the UI until the n8n workflows have been tested end-to-end.
+
+## Roadmap
+- Scheduled runs driven by `/pipeline/runs/start` from n8n
+- Richer analytics (response rates, time-to-reply)
+- More permitted job sources
+- Interview-prep notes per application
+
