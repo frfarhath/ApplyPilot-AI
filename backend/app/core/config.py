@@ -54,6 +54,20 @@ class Settings(BaseSettings):
     employer_email_enabled: bool = False   # master switch for emailing employers
     employer_email_from: str = ""          # optional; falls back to SMTP_USERNAME (if an address), then SMTP_FROM
 
+    # Pipeline automation (the database settings row is authoritative).
+    automation_default_interval_minutes: int = 360
+    automation_interval_slack_minutes: int = 5
+    automation_max_job_attempts: int = 3
+    automation_backoff_base_minutes: int = 15
+    automation_backoff_max_minutes: int = 360
+    automation_stage_time_budget_seconds: int = 120
+    automation_max_stage_calls_per_run: int = 10
+    automation_run_lease_minutes: int = 60
+    automation_stage_lease_minutes: int = 30
+    automation_history_retention_days: int = 90
+    email_sending_stale_minutes: int = 15
+    notify_email_max_attempts: int = 3
+
     @property
     def cors_origin_list(self) -> list[str]:
         return split_csv(self.cors_origins)

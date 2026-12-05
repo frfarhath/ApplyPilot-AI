@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Job, JobStatus
 from app.services.common import get_profile
+from app.services.automation import clear_job_failure, has_more_jobs, record_job_failure, _stage_retry_filter
 from app.services.eligibility import quick_prefilter
 from app.services.ollama import OllamaClient, OllamaError
 from app.services.text_utils import (
@@ -190,58 +191,66 @@ def process_raw_jobs(
     db: Session,
     llm: OllamaClient,
     limit: int = 25,
-) -> dict[str, int]:
-    """Process RAW jobs sequentially with short database transactions."""
+    time_budget_seconds: int | None = None,
+) -> dict[str, int | bool]:
+    """Process eligible RAW jobs with retry backoff and a per-call time budget."""
     with _processing_lock:
         jobs = db.scalars(
             select(Job)
-            .where(Job.status == JobStatus.RAW)
+            .where(Job.status == JobStatus.RAW, _stage_retry_filter("process"))
             .order_by(Job.id)
             .limit(max(1, limit))
         ).all()
-
-        # Release the connection used to fetch the batch.
         db.commit()
 
-        stats = {
-            "examined": len(jobs),
+        stats: dict[str, int | bool] = {
+            "examined": 0,
             "processed": 0,
             "duplicates": 0,
             "filtered_out": 0,
             "failed": 0,
+            "has_more": False,
         }
+        call_started = time.perf_counter()
 
-        for job in jobs:
+        for index, job in enumerate(jobs):
+            if (
+                time_budget_seconds is not None
+                and stats["examined"] > 0
+                and time.perf_counter() - call_started >= time_budget_seconds
+            ):
+                break
+
             job_id = job.id
             started = time.perf_counter()
-
+            stats["examined"] = int(stats["examined"]) + 1
             try:
                 status = process_job(db, llm, job)
+                clear_job_failure(db, job_id, "process")
                 db.commit()
 
                 if status == JobStatus.DUPLICATE:
-                    stats["duplicates"] += 1
+                    stats["duplicates"] = int(stats["duplicates"]) + 1
                 elif status == JobStatus.FILTERED_OUT:
-                    stats["filtered_out"] += 1
+                    stats["filtered_out"] = int(stats["filtered_out"]) + 1
                 else:
-                    stats["processed"] += 1
+                    stats["processed"] = int(stats["processed"]) + 1
 
             except OllamaError as exc:
                 db.rollback()
                 log.warning("Processing job %s failed: %s", job_id, exc)
-                stats["failed"] += 1
+                record_job_failure(db, job_id, "process", exc)
+                stats["failed"] = int(stats["failed"]) + 1
 
-            except Exception:
+            except Exception as exc:
                 db.rollback()
                 log.exception("Unexpected error processing job %s", job_id)
-                stats["failed"] += 1
+                record_job_failure(db, job_id, "process", exc)
+                stats["failed"] = int(stats["failed"]) + 1
 
             finally:
                 elapsed = time.perf_counter() - started
-                log.warning(
-                    "Job %s processing took %.1f seconds",
-                    job_id,
-                    elapsed,
-                )
+                log.warning("Job %s processing took %.1f seconds", job_id, elapsed)
 
+        stats["has_more"] = has_more_jobs(db, "process")
         return stats

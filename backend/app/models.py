@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -63,6 +64,7 @@ class EmailStatus:
     SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
+    UNCERTAIN = "uncertain"
 
 
 class CandidateProfile(Base):
@@ -192,6 +194,15 @@ class Job(Base):
         String(30),
         default=JobStatus.RAW,
         index=True,
+    )
+    pipeline_stage: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    pipeline_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pipeline_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pipeline_retry_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    pipeline_failed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     requirements: Mapped[dict | None] = mapped_column(
@@ -330,6 +341,9 @@ class Application(Base):
         Integer,
         default=0,
     )
+    email_sending_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -444,7 +458,97 @@ class Notification(Base):
         Boolean,
         default=False,
     )
+    email_requested: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    email_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
+    email_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
     )
+
+
+class PipelineSettings(Base):
+    __tablename__ = "pipeline_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_pipeline_settings_singleton"),
+        CheckConstraint(
+            "interval_minutes BETWEEN 15 AND 10080",
+            name="ck_pipeline_settings_interval",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=360, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class PipelineRun(Base):
+    __tablename__ = "pipeline_runs"
+    __table_args__ = (
+        UniqueConstraint("active_slot", name="uq_pipeline_runs_active_slot"),
+        CheckConstraint(
+            "status IN ('running','success','partial','failed','abandoned')",
+            name="ck_pipeline_runs_status",
+        ),
+        CheckConstraint(
+            "(status = 'running') = (active_slot IS NOT NULL)",
+            name="ck_pipeline_runs_active_slot_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="running", nullable=False)
+    active_slot: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    stages: Mapped[list["PipelineStageRun"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan", order_by="PipelineStageRun.id"
+    )
+
+
+class PipelineStageRun(Base):
+    __tablename__ = "pipeline_stage_runs"
+    __table_args__ = (
+        UniqueConstraint("lock_key", name="uq_pipeline_stage_runs_lock_key"),
+        CheckConstraint(
+            "stage IN ('discover','process','match','prepare','notify')",
+            name="ck_pipeline_stage_runs_stage",
+        ),
+        CheckConstraint(
+            "status IN ('running','success','partial','failed','abandoned')",
+            name="ck_pipeline_stage_runs_status",
+        ),
+        CheckConstraint(
+            "(status = 'running') = (lock_key IS NOT NULL)",
+            name="ck_pipeline_stage_runs_lock_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pipeline_runs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    stage: Mapped[str] = mapped_column(String(20), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="running", nullable=False)
+    lock_key: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    counters: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_more: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    run: Mapped["PipelineRun | None"] = relationship(back_populates="stages")

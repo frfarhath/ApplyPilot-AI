@@ -9,7 +9,7 @@ import {
   Plus, RefreshCw, Search, Send, Settings2, ShieldCheck, Sparkles, Target, Upload,
   UserRound, X, Zap
 } from "lucide-react";
-import { api, apiHealth, apiText, asList, getApiBaseUrl, json, getApiKey, setApiKey, type Application, type Cv, type Dashboard, type EmailConfig, type Job, type Notification, type Profile } from "./api";
+import { api, apiHealth, apiText, asList, getApiBaseUrl, json, getApiKey, setApiKey, type Application, type Cv, type Dashboard, type EmailConfig, type Job, type Notification, type Profile, type AutomationStatus, type PipelineRunSummary, type PipelineRunStartResult, type PipelineRunFinishResult } from "./api";
 
 type Page = "overview" | "discover" | "matches" | "applications" | "cv-library" | "profile";
 
@@ -69,6 +69,18 @@ function App() {
     enabled: false,
     configured: false
   });
+  const [automationStatus, setAutomationStatus] = useState<AutomationStatus | null>(null);
+  const [pipelineRuns, setPipelineRuns] = useState<PipelineRunSummary[]>([]);
+  const [automationBusy, setAutomationBusy] = useState(false);
+
+  const refreshAutomation = async () => {
+    const [status, runs] = await Promise.all([
+      api<AutomationStatus>("/pipeline/status"),
+      api<{ items: PipelineRunSummary[] }>("/pipeline/runs?limit=8")
+    ]);
+    setAutomationStatus(status);
+    setPipelineRuns(asList<PipelineRunSummary>(runs));
+  };
 
   const refresh = async () => {
     setBusy(true);
@@ -138,6 +150,14 @@ function App() {
       }
 
       try {
+        await refreshAutomation();
+      } catch (automationError) {
+        // Keep the rest of the dashboard usable if automation endpoints are temporarily unavailable.
+        setAutomationStatus(null);
+        setPipelineRuns([]);
+      }
+
+      try {
         setHealth(await apiHealth());
       } catch {
         setHealth(null);
@@ -154,7 +174,7 @@ function App() {
   useEffect(() => {
     if (!toast) return;
 
-    const t = window.setTimeout(() => setToast(""), 3200);
+    const t = window.setTimeout(() => setToast(""), 2500);
 
     return () => window.clearTimeout(t);
   }, [toast]);
@@ -330,44 +350,93 @@ function App() {
   const runPipeline = async () => {
     setBusy(true);
     setError("");
+    let runId: number | null = null;
+
+    const callStage = async (path: string, limit?: number) => {
+      let result: any;
+      for (let call = 0; call < 10; call += 1) {
+        const query = new URLSearchParams({ run_id: String(runId) });
+        if (limit !== undefined) query.set("limit", String(limit));
+        if (path === "/pipeline/prepare") query.set("prepare_materials", "true");
+        result = await api<any>(`${path}?${query.toString()}`, json("POST", path === "/pipeline/discover" ? {} : undefined));
+        if (!result?.has_more) break;
+      }
+      return result || {};
+    };
 
     try {
-      const d = await api<any>(
-        "/pipeline/discover",
-        json("POST", {})
+      const started = await api<PipelineRunStartResult>(
+        "/pipeline/runs/start",
+        json("POST", { trigger: "manual" })
       );
 
-      await api<any>(
-        "/pipeline/process?limit=100",
+      if (started.status !== "started" || !started.run_id) {
+        const reason = started.reason === "already_running"
+          ? "A pipeline run is already in progress."
+          : "The pipeline could not be started.";
+        notify(reason);
+        await refreshAutomation();
+        return;
+      }
+
+      runId = started.run_id;
+      const discovery = await callStage("/pipeline/discover");
+      await callStage("/pipeline/process", 100);
+      await callStage("/pipeline/match", 100);
+      const preparation = await callStage("/pipeline/prepare", 10);
+      await callStage("/pipeline/notify");
+
+      const finished = await api<PipelineRunFinishResult>(
+        `/pipeline/runs/${runId}/finish`,
         json("POST")
       );
-
-      await api<any>(
-        "/pipeline/match?limit=100",
-        json("POST")
-      );
-
-      const prep = await api<any>(
-        "/pipeline/prepare?limit=10&prepare_materials=true",
-        json("POST")
-      );
-
-      await api<any>(
-        "/pipeline/notify",
-        json("POST")
-      );
-
       await refresh();
-
       notify(
-        `Pipeline complete · ${d.created ?? 0} new jobs · ${
-          prep.prepared ?? 0
-        } drafts prepared`
+        `Pipeline ${finished.status} · ${discovery.created ?? 0} new jobs · ${preparation.prepared ?? 0} drafts prepared`
       );
-    } catch (e: any) {
-      setError(e.message || "Pipeline failed");
+    } catch (e: unknown) {
+      if (runId !== null) {
+        try {
+          await api<PipelineRunFinishResult>(`/pipeline/runs/${runId}/finish`, json("POST"));
+        } catch {
+          // A failed stage may already have closed the run server-side.
+        }
+      }
+      setError(e instanceof Error ? e.message : "Pipeline failed");
+      try { await refreshAutomation(); } catch { /* preserve the original pipeline error */ }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const saveAutomationSettings = async (enabled: boolean, intervalMinutes: number) => {
+    setAutomationBusy(true);
+    setError("");
+    try {
+      await api("/pipeline/settings", json("PUT", {
+        enabled,
+        interval_minutes: intervalMinutes
+      }));
+      await refreshAutomation();
+      notify(enabled ? "Scheduled automation enabled" : "Scheduled automation paused");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not update automation settings");
+    } finally {
+      setAutomationBusy(false);
+    }
+  };
+
+  const retryFailedJobs = async () => {
+    setAutomationBusy(true);
+    setError("");
+    try {
+      const result = await api<{ retried: number }>("/pipeline/retry-failed", json("POST", {}));
+      await refreshAutomation();
+      notify(`${result.retried} failed jobs returned to the retry queue`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not retry failed jobs");
+    } finally {
+      setAutomationBusy(false);
     }
   };
 
@@ -712,6 +781,12 @@ function App() {
               onNavigate={setPage}
               onOpenApp={setSelectedApp}
               onRefresh={refresh}
+              automationStatus={automationStatus}
+              pipelineRuns={pipelineRuns}
+              automationBusy={automationBusy}
+              onSaveAutomation={saveAutomationSettings}
+              onRetryFailed={retryFailedJobs}
+              onRefreshAutomation={refreshAutomation}
             />
           )}
 
@@ -1004,8 +1079,8 @@ function App() {
           app={selectedApp}
           cvs={cvs}
           onClose={() => setSelectedApp(null)}
-          onSave={patch => saveMaterials(selectedApp, patch)}
-          onSaveTracking={patch =>
+          onSave={(patch: Partial<Application>) => saveMaterials(selectedApp, patch)}
+          onSaveTracking={(patch: { notes: string; follow_up_at: string | null }) =>
             act(
               () => api(
                 `/applications/${selectedApp.id}/tracking`,
@@ -1014,7 +1089,7 @@ function App() {
               "Tracking details saved"
             )
           }
-          onUpdateStatus={status =>
+          onUpdateStatus={(status: string) =>
             act(
               () => api(
                 `/applications/${selectedApp.id}/status`,
@@ -1196,7 +1271,13 @@ function Overview({
   busy,
   onRun,
   onNavigate,
-  onRefresh
+  onRefresh,
+  automationStatus,
+  pipelineRuns,
+  automationBusy,
+  onSaveAutomation,
+  onRetryFailed,
+  onRefreshAutomation
 }: any) {
   const totalJobs = Object.values(
     dashboard?.jobs_by_status || {}
@@ -1289,7 +1370,7 @@ function Overview({
           {busy
             ? <LoaderCircle className="spin" size={16} />
             : <RefreshCw size={16} />}
-          Run job discovery
+          Run full pipeline
         </button>
 
         <button
@@ -1456,6 +1537,15 @@ function Overview({
         </section>
       </div>
 
+      <AutomationPanel
+        status={automationStatus}
+        runs={pipelineRuns}
+        busy={automationBusy}
+        onSaveSettings={onSaveAutomation}
+        onRetryFailed={onRetryFailed}
+        onRefresh={onRefreshAutomation}
+      />
+
       <div className="dashboard-grid">
         <section className="panel insight-panel">
           <div className="insight-top">
@@ -1488,6 +1578,102 @@ function Overview({
         </section>
       </div>
     </div>
+  );
+}
+
+function AutomationPanel({ status, runs, busy, onSaveSettings, onRetryFailed, onRefresh }: any) {
+  const [intervalMinutes, setIntervalMinutes] = useState<number>(status?.interval_minutes || 360);
+
+  useEffect(() => {
+    if (status?.interval_minutes) setIntervalMinutes(status.interval_minutes);
+  }, [status?.interval_minutes]);
+
+  const formatDate = (value: string | null | undefined) => value
+    ? new Date(value).toLocaleString()
+    : "—";
+  const statusLabel = status?.active_run
+    ? "Running"
+    : status?.enabled ? "Scheduled automation on" : "Scheduled automation off";
+  // Keep scheduled activation locked until the existing n8n workflows are integrated and tested.
+  const scheduleActivationReady = false;
+
+  return (
+    <section className="panel automation-panel">
+      <div className="panel-head automation-head">
+        <div>
+          <div className="eyebrow">AUTOMATION CONTROL</div>
+          <h2>Pipeline automation</h2>
+          <p>Discover, evaluate and prepare application drafts while keeping final decisions with you.</p>
+        </div>
+        <span className={`automation-state ${status?.active_run ? "running" : status?.enabled ? "enabled" : "paused"}`}>
+          <i /> {statusLabel}
+        </span>
+      </div>
+
+      {!status ? (
+        <div className="automation-unavailable">Automation status is unavailable. Check your API connection and backend version.</div>
+      ) : (
+        <>
+          <div className="automation-controls">
+            <div className="automation-setting-copy">
+              <b>Scheduled runs</b>
+              <span>n8n checks the schedule; the backend enforces this interval.</span>
+            </div>
+            <label className="automation-interval">
+              <span>Interval</span>
+              <select value={intervalMinutes} onChange={event => setIntervalMinutes(Number(event.target.value))} disabled={busy}>
+                <option value={60}>Every hour</option>
+                <option value={180}>Every 3 hours</option>
+                <option value={360}>Every 6 hours</option>
+                <option value={720}>Every 12 hours</option>
+                <option value={1440}>Every 24 hours</option>
+              </select>
+            </label>
+            <button className="btn secondary small" disabled={busy || intervalMinutes === status.interval_minutes} onClick={() => onSaveSettings(status.enabled, intervalMinutes)}>
+              Save interval
+            </button>
+            <button className={`btn small ${status.enabled ? "secondary" : "primary"}`} disabled={busy || (!status.enabled && !scheduleActivationReady)} onClick={() => onSaveSettings(!status.enabled, intervalMinutes)}>
+              {status.enabled ? "Pause schedule" : "Enable schedule"}
+            </button>
+          </div>
+
+          <div className="automation-metrics">
+            <div><span>Next scheduled run</span><b>{status.enabled ? formatDate(status.next_run_at) : "Paused"}</b></div>
+            <div><span>Pending approvals</span><b>{status.pending_approvals}</b></div>
+            <div><span>Failed jobs</span><b>{status.failed_jobs}</b></div>
+            <div><span>Last run</span><b>{status.last_run ? `${status.last_run.status} · ${formatDate(status.last_run.started_at)}` : "No runs yet"}</b></div>
+          </div>
+
+          {!scheduleActivationReady && !status.enabled && <div className="automation-alert">Scheduled activation is locked until the n8n workflows are integrated and end-to-end tested. Manual pipeline runs remain available.</div>}
+          {status.overdue && <div className="automation-alert">The scheduled pipeline is overdue. Check that the n8n workflow is available and active.</div>}
+
+          {status.failed_tasks?.length > 0 && (
+            <div className="automation-failures">
+              <div className="automation-subhead"><b>Jobs needing retry</b><button className="text-button" disabled={busy} onClick={onRetryFailed}>Retry all failed jobs <RefreshCw size={13} /></button></div>
+              {status.failed_tasks.slice(0, 4).map((job: any) => (
+                <div className="automation-failure-row" key={job.job_id}>
+                  <span><b>{job.title}</b><small>{job.company || "Company not listed"} · {job.stage || "Unknown stage"} · {job.attempts} attempts</small></span>
+                  <small>{job.error || "No error details"}</small>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="automation-history">
+            <div className="automation-subhead"><b>Recent executions</b><button className="text-button" onClick={onRefresh}>Refresh <RefreshCw size={13} /></button></div>
+            {runs.length ? runs.slice(0, 6).map((run: PipelineRunSummary) => (
+              <div className="automation-run-row" key={run.id}>
+                <span className={`run-status-dot ${run.status}`} />
+                <div><b>Run #{run.id} · {run.trigger}</b><small>{formatDate(run.started_at)}</small></div>
+                <strong>{run.status}</strong>
+              </div>
+            )) : <div className="automation-empty">No pipeline executions recorded yet.</div>}
+          </div>
+
+          <div className="automation-safety"><ShieldCheck size={15} /><span>Applications are prepared as drafts only. No job-site submission or employer email is sent automatically.</span></div>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -1956,14 +2142,20 @@ function ApplicationsPage({ apps, onOpen, onRefresh }: any) {
               <span>REVIEW</span>
               <span>CV</span>
               <span>UPDATED</span>
-              <span />
+              <span>REVIEW</span>
+              <span>ACTION</span>
             </div>
 
             {shown.map((a: Application) => (
-              <button
+              <div
                 className="application-row"
                 key={a.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => onOpen(a)}
+                onKeyDown={e => {
+                  if (e.key === "Enter") onOpen(a);
+                }}
               >
                 <div className="table-role">
                   <div className="company-logo">
@@ -1981,8 +2173,24 @@ function ApplicationsPage({ apps, onOpen, onRefresh }: any) {
                 <span className="date-cell">
                   {new Date(a.updated_at).toLocaleDateString()}
                 </span>
-                <ArrowRight size={16} />
-              </button>
+                <span className="application-open-label">Review</span>
+                <button
+                  className="btn danger small application-delete"
+                  type="button"
+                  onClick={async e => {
+                    e.stopPropagation();
+                    if (!window.confirm(`Delete the application for ${a.job_title} at ${a.company}?`)) return;
+                    try {
+                      await api(`/applications/${a.id}`, { method: "DELETE" });
+                      await onRefresh();
+                    } catch (error) {
+                      window.alert(error instanceof Error ? error.message : "Could not delete application.");
+                    }
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
             ))}
           </div>
         ) : (
@@ -2018,7 +2226,7 @@ function ApplicationModal({
   const [cover, setCover] = useState(app.cover_letter || "");
   const [subject, setSubject] = useState(app.email_subject || "");
   const [body, setBody] = useState(app.email_body || "");
-  const [answers, setAnswers] = useState(app.answers || []);
+  const [answers, setAnswers] = useState<{ question: string; answer: string }[]>(app.answers || []);
   const [notes, setNotes] = useState(app.notes || "");
   const [outcome, setOutcome] = useState(app.status || "submitted");
   const [follow, setFollow] = useState(

@@ -148,3 +148,26 @@ export type Dashboard = {
 };
 export type EmailConfig = { enabled: boolean; configured: boolean };
 export type Notification = { id: number; kind: string; title: string; message: string; job_id: number | null; application_id: number | null; is_read: boolean; emailed: boolean; created_at: string };
+
+
+export type PipelineRunSummary = {
+  id: number; trigger: "manual" | "scheduled"; status: string;
+  started_at: string | null; finished_at: string | null; error: string | null;
+  summary: Record<string, unknown>;
+  stages?: { id: number; stage: string; status: string; started_at: string | null;
+    finished_at: string | null; counters: Record<string, unknown>; error: string | null; has_more: boolean }[];
+};
+export type FailedPipelineJob = {
+  job_id: number; title: string; company: string; stage: string | null;
+  attempts: number; error: string | null; failed_at: string | null;
+};
+export type AutomationStatus = {
+  enabled: boolean; interval_minutes: number; active_run: PipelineRunSummary | null;
+  last_run: PipelineRunSummary | null; last_successful_run: PipelineRunSummary | null;
+  next_run_at: string | null; overdue: boolean; pending_approvals: number;
+  failed_jobs: number; failed_tasks: FailedPipelineJob[];
+};
+export type PipelineRunStartResult = {
+  status: "started" | "skipped"; reason?: string; run_id?: number; trigger?: string;
+};
+export type PipelineRunFinishResult = { run_id: number; status: string; summary: Record<string, unknown> };

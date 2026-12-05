@@ -17,6 +17,7 @@ from typing import Any
 import feedparser
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, split_csv
@@ -174,23 +175,27 @@ def ingest_jobs(db: Session, raw_jobs: list[RawJob]) -> dict[str, int]:
             if exists:
                 skipped += 1
                 continue
-        db.add(Job(
-            source=item["source"],
-            external_id=str(ext) if ext else None,
-            title=title[:300],
-            company=(item.get("company") or "")[:300],
-            location=(item.get("location") or "")[:300],
-            remote=item.get("remote"),
-            description=item.get("description") or "",
-            url=item.get("url"),
-            apply_url=item.get("apply_url") or item.get("url"),
-            posted_at=item.get("posted_at"),
-            location_restrictions=item.get("location_restrictions") or [],
-            raw_payload=item.get("raw"),
-            status=JobStatus.RAW,
-        ))
-        db.flush()
-        created += 1
+        try:
+            with db.begin_nested():
+                db.add(Job(
+                    source=item["source"],
+                    external_id=str(ext) if ext else None,
+                    title=title[:300],
+                    company=(item.get("company") or "")[:300],
+                    location=(item.get("location") or "")[:300],
+                    remote=item.get("remote"),
+                    description=item.get("description") or "",
+                    url=item.get("url"),
+                    apply_url=item.get("apply_url") or item.get("url"),
+                    posted_at=item.get("posted_at"),
+                    location_restrictions=item.get("location_restrictions") or [],
+                    raw_payload=item.get("raw"),
+                    status=JobStatus.RAW,
+                ))
+                db.flush()
+            created += 1
+        except IntegrityError:
+            skipped += 1
     db.commit()
     return {"received": len(raw_jobs), "created": created, "skipped_existing": skipped, "invalid": invalid}
 
@@ -209,6 +214,7 @@ def run_discovery(db: Session, sources: list[str] | None = None) -> dict[str, An
         plan += [(f"rss:{u}", lambda u=u: fetch_rss(u)) for u in split_csv(s.rss_feeds)]
 
     report: dict[str, Any] = {}
+    sources_failed = 0
     for name, fn in plan:
         try:
             result = ingest_jobs(db, fn())
@@ -217,4 +223,7 @@ def run_discovery(db: Session, sources: list[str] | None = None) -> dict[str, An
             db.rollback()
             log.warning("Discovery failed for %s: %s", name, exc)
             report[name] = {"error": str(exc)}
+            sources_failed += 1
+    report["sources_total"] = len(plan)
+    report["sources_failed"] = sources_failed
     return report

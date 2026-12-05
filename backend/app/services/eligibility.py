@@ -1,4 +1,4 @@
-# \backend\app\services\eligibility.py
+﻿# \backend\app\services\eligibility.py
 
 
 """WF-03 (part 1): job filtering - titles, skills, Sri Lanka eligibility, experience."""
@@ -379,31 +379,6 @@ def quick_prefilter(
                 f"Title contains excluded keyword '{kw}'",
                 None,
             )
-
-    # Quickly reject jobs with poor title similarity and insufficient
-    # target-skill evidence in the description.
-    if profile.target_titles or profile.target_skills:
-        sim, _ = best_title_match(
-            job.title or "",
-            profile.target_titles or [],
-        )
-
-        description = (job.description or "").lower()
-
-        overlap = sum(
-            1
-            for skill in normalize_skills(profile.target_skills)
-            if skill_in_text(skill, description)
-        )
-
-        if sim < s.title_match_threshold and overlap < 2:
-            return (
-                "relevance",
-                f"Title does not match target titles (best {sim:.2f}) "
-                "and <2 target skills found in the description",
-                None,
-            )
-
     # Apply inexpensive rule-based location eligibility checks.
     verdict, reasons = rule_eligibility(
         job,

@@ -151,6 +151,7 @@ class ApplicationOut(ORM):
     email_sent_at: datetime | None
     email_error: str | None
     email_attempts: int
+    email_message_id: str | None
 
     created_at: datetime
     updated_at: datetime
@@ -210,3 +211,21 @@ class NotificationOut(ORM):
     is_read: bool
     emailed: bool
     created_at: datetime
+
+
+# ---------- Pipeline automation ----------
+class PipelineRunStart(BaseModel):
+    trigger: Literal["scheduled", "manual"] = "manual"
+
+
+class PipelineSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    interval_minutes: int | None = Field(default=None, ge=15, le=10080)
+
+
+class PipelineEmailResolve(BaseModel):
+    action: Literal["mark_sent", "retry"]
+
+
+class PipelineRetryRequest(BaseModel):
+    stage: Literal["process", "match", "prepare"] | None = None

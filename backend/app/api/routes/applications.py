@@ -32,12 +32,14 @@ from app.schemas import (
     RecipientUpdate,
     StatusUpdate,
     TrackingUpdate,
+    PipelineEmailResolve,
 )
 from app.services.common import log_event
 from app.services.employer_email import (
     check_ready,
     normalize_recipient,
     send_employer_email,
+    resolve_uncertain_email,
 )
 from app.services.notifications import notify
 from app.services.ollama import OllamaClient, get_ollama
@@ -83,6 +85,13 @@ def email_config():
         "enabled": settings.employer_email_enabled,
         "configured": bool(settings.smtp_host),
     }
+
+
+@router.delete("/{app_id}", status_code=204)
+def delete_application(app_id: int, db: Session = Depends(get_db)):
+    app = _app(db, app_id)
+    db.delete(app)
+    db.commit()
 
 
 @router.get("/{app_id}", response_model=ApplicationOut)
@@ -143,7 +152,9 @@ def edit_materials(
 
     if (
         app.status in AppStatus.POST_SUBMIT
-        or app.email_status in (EmailStatus.SENT, EmailStatus.SENDING)
+        or app.email_status in (
+            EmailStatus.SENT, EmailStatus.SENDING, EmailStatus.UNCERTAIN
+        )
     ):
         raise AppError(
             409,
@@ -219,10 +230,12 @@ def _assert_editable_for_review(app: Application) -> None:
     if app.status in AppStatus.POST_SUBMIT:
         raise AppError(409, "Application was already submitted.")
 
-    if app.email_status in (EmailStatus.SENT, EmailStatus.SENDING):
+    if app.email_status in (
+        EmailStatus.SENT, EmailStatus.SENDING, EmailStatus.UNCERTAIN
+    ):
         raise AppError(
             409,
-            "The employer email was already sent; the approval can no longer change.",
+            "The employer email was sent or has an uncertain delivery outcome; resolve it first.",
         )
 
 
@@ -371,8 +384,10 @@ def set_recipient(
 
     app = _app(db, app_id)
 
-    if app.email_status in (EmailStatus.SENT, EmailStatus.SENDING):
-        raise AppError(409, "The employer email was already sent.")
+    if app.email_status in (
+        EmailStatus.SENT, EmailStatus.SENDING, EmailStatus.UNCERTAIN
+    ):
+        raise AppError(409, "The employer email was already sent or needs resolution.")
 
     app.recipient_email = normalize_recipient(body.recipient_email)
 
@@ -396,3 +411,13 @@ def send_email_now(app_id: int, db: Session = Depends(get_db)):
 
     app = _app(db, app_id)
     return send_employer_email(db, app)
+
+
+@router.post("/{app_id}/email/resolve", response_model=ApplicationOut)
+def resolve_email(
+    app_id: int,
+    body: PipelineEmailResolve,
+    db: Session = Depends(get_db),
+):
+    """Explicitly resolve an employer email whose delivery outcome is unknown."""
+    return resolve_uncertain_email(db, _app(db, app_id), body.action)

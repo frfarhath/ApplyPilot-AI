@@ -52,6 +52,11 @@ def check_ready(app: Application, *, assume_approved: bool = False) -> Cv:
         raise AppError(409, "Application is already marked as submitted.")
     if app.email_status in (EmailStatus.SENT, EmailStatus.SENDING):
         raise AppError(409, "The employer email was already sent (or is being sent).")
+    if app.email_status == EmailStatus.UNCERTAIN:
+        raise AppError(
+            409,
+            "Email delivery is uncertain. Resolve the previous send before attempting another send.",
+        )
     if not app.recipient_email:
         raise AppError(409, "Confirm the employer's email address first. Nothing was sent.")
     if not EMAIL_RE.match(app.recipient_email):
@@ -73,7 +78,10 @@ def check_ready(app: Application, *, assume_approved: bool = False) -> Cv:
     return cv
 
 
-def build_message(app: Application, cv: Cv, full_name: str, reply_to: str) -> EmailMessage:
+def build_message(
+    app: Application, cv: Cv, full_name: str, reply_to: str,
+    message_id: str | None = None,
+) -> EmailMessage:
     sender = sender_address()
     msg = EmailMessage()
     msg["From"] = formataddr((full_name, sender))
@@ -81,7 +89,9 @@ def build_message(app: Application, cv: Cv, full_name: str, reply_to: str) -> Em
     if reply_to:
         msg["Reply-To"] = reply_to
     msg["Subject"] = " ".join(app.email_subject.split())  # approved subject, newlines stripped
-    msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] or "localhost")
+    msg["Message-ID"] = message_id or app.email_message_id or make_msgid(
+        domain=sender.split("@")[-1] or "localhost"
+    )
     msg.set_content(app.email_body)                       # approved body, verbatim
     filename = cv.filename if cv.filename.lower().endswith(".pdf") else f"{cv.filename}.pdf"
     msg.add_attachment(Path(cv.stored_path).read_bytes(), maintype="application",
@@ -109,12 +119,20 @@ def send_employer_email(db: Session, app: Application) -> Application:
     profile = get_profile(db)
 
     # Atomic claim: only one caller can move none/failed -> sending, so no double sends.
+    message_id = make_msgid(domain=sender_address().split("@")[-1] or "localhost")
     claimed = db.execute(
         update(Application)
-        .where(Application.id == app.id,
-               Application.email_status.in_([EmailStatus.NONE, EmailStatus.FAILED]))
-        .values(email_status=EmailStatus.SENDING, email_error=None,
-                email_attempts=Application.email_attempts + 1)
+        .where(
+            Application.id == app.id,
+            Application.email_status.in_([EmailStatus.NONE, EmailStatus.FAILED]),
+        )
+        .values(
+            email_status=EmailStatus.SENDING,
+            email_error=None,
+            email_attempts=Application.email_attempts + 1,
+            email_sending_started_at=utcnow(),
+            email_message_id=message_id,
+        )
     )
     if claimed.rowcount != 1:
         db.rollback()
@@ -123,11 +141,15 @@ def send_employer_email(db: Session, app: Application) -> Application:
     db.refresh(app)
 
     try:
-        msg = build_message(app, cv, profile.full_name if profile else "", profile.email if profile else "")
+        msg = build_message(
+            app, cv, profile.full_name if profile else "",
+            profile.email if profile else "", app.email_message_id,
+        )
         _smtp_send(msg)
     except Exception as exc:  # noqa: BLE001 - any failure must be recorded and retryable
         log.warning("Employer email for application %s failed: %s", app.id, exc)
         app.email_status = EmailStatus.FAILED
+        app.email_sending_started_at = None
         app.email_error = f"{type(exc).__name__}: {exc}"[:500]
         log_event(db, app.id, "employer_email_failed", app.email_error)
         notify(db, "employer_email", f"Employer email failed: {app.job.title} at {app.job.company}",
@@ -137,6 +159,7 @@ def send_employer_email(db: Session, app: Application) -> Application:
 
     app.email_status = EmailStatus.SENT
     app.email_sent_at = utcnow()
+    app.email_sending_started_at = None
     app.email_error = None
     app.email_message_id = str(msg["Message-ID"])[:300]
     log_event(db, app.id, "employer_email_sent",
@@ -145,5 +168,31 @@ def send_employer_email(db: Session, app: Application) -> Application:
            f"Sent to {app.recipient_email} with CV '{cv.label}'. This does not confirm the employer received it, "
            "and the application is NOT marked as submitted.",
            job_id=app.job_id, application_id=app.id)
+    db.commit()
+    return app
+
+def resolve_uncertain_email(db: Session, app: Application, action: str) -> Application:
+    """Require an explicit user decision for a send with unknown delivery outcome."""
+    if app.email_status != EmailStatus.UNCERTAIN:
+        raise AppError(409, "This application does not have an uncertain email.")
+    if action == "mark_sent":
+        app.email_status = EmailStatus.SENT
+        app.email_sent_at = app.email_sent_at or utcnow()
+        app.email_error = None
+        app.email_sending_started_at = None
+        log_event(
+            db, app.id, "employer_email_marked_sent",
+            f"User confirmed delivery outcome; Message-ID={app.email_message_id or 'unknown'}",
+        )
+    elif action == "retry":
+        app.email_status = EmailStatus.FAILED
+        app.email_error = "User reviewed the previous send and explicitly authorized a retry."
+        app.email_sending_started_at = None
+        log_event(
+            db, app.id, "employer_email_retry_authorized",
+            f"Previous Message-ID={app.email_message_id or 'unknown'}",
+        )
+    else:
+        raise AppError(422, "action must be 'mark_sent' or 'retry'.")
     db.commit()
     return app

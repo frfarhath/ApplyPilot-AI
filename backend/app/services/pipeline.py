@@ -3,6 +3,7 @@
 # backend/app/services/pipeline.py
 """Orchestration helpers used by the n8n-facing endpoints and by manual imports."""
 import logging
+import time
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +12,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models import Application, AppStatus, Cv, Job, JobStatus
 from app.services.common import get_profile
+from app.services.automation import clear_job_failure, has_more_jobs, record_job_failure, _stage_retry_filter
 from app.services.cv_selector import select_best_cv
 from app.services.eligibility import evaluate_job
 from app.services.matching import compute_match, explain
@@ -57,48 +59,97 @@ def run_single_job_pipeline(db: Session, llm: OllamaClient, job: Job) -> Job:
     return job
 
 
-def match_processed_jobs(db: Session, llm: OllamaClient, limit: int = 25) -> dict:
+def match_processed_jobs(
+    db: Session,
+    llm: OllamaClient,
+    limit: int = 25,
+    time_budget_seconds: int | None = None,
+) -> dict:
     if not get_profile(db):
         raise AppError(422, "Create your candidate profile first (PUT /api/v1/profile).")
-    jobs = db.scalars(select(Job).where(Job.status == JobStatus.PROCESSED).order_by(Job.id).limit(limit)).all()
-    stats = {"examined": len(jobs), "matched": 0, "filtered_out": 0, "failed": 0}
+    jobs = db.scalars(
+        select(Job)
+        .where(Job.status == JobStatus.PROCESSED, _stage_retry_filter("match"))
+        .order_by(Job.id)
+        .limit(max(1, limit))
+    ).all()
+    db.commit()
+    stats = {"examined": 0, "matched": 0, "filtered_out": 0, "failed": 0}
+    started_call = time.perf_counter()
     for job in jobs:
+        if (
+            time_budget_seconds is not None
+            and stats["examined"] > 0
+            and time.perf_counter() - started_call >= time_budget_seconds
+        ):
+            break
+        job_id = job.id
+        stats["examined"] += 1
         try:
             status = evaluate_and_match(db, llm, job)
+            clear_job_failure(db, job_id, "match")
             db.commit()
             stats["matched" if status == JobStatus.MATCHED else "filtered_out"] += 1
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            log.exception("Matching job %s failed", job.id)
+            log.exception("Matching job %s failed", job_id)
+            record_job_failure(db, job_id, "match", exc)
             stats["failed"] += 1
+    stats["has_more"] = has_more_jobs(db, "match")
     return stats
 
 
-def prepare_matched_jobs(db: Session, llm: OllamaClient, limit: int = 10, prepare_materials: bool = True) -> dict:
-    """WF-04: select best CV for good matches, then draft materials for review (never submits)."""
+def prepare_matched_jobs(
+    db: Session,
+    llm: OllamaClient,
+    limit: int = 10,
+    prepare_materials: bool = True,
+    time_budget_seconds: int | None = None,
+) -> dict:
+    """Select existing CVs and prepare human-review drafts without submitting."""
     s = get_settings()
-    stats = {"cv_selected": 0, "prepared": 0, "skipped": 0, "failed": 0}
+    stats = {"examined": 0, "cv_selected": 0, "prepared": 0, "skipped": 0, "failed": 0}
+    started_call = time.perf_counter()
 
     need_cv = db.scalars(
-        select(Job).where(Job.status == JobStatus.MATCHED, Job.match_score >= s.match_threshold,
-                          Job.selected_cv_id.is_(None)).order_by(Job.match_score.desc()).limit(limit * 3)
+        select(Job).where(
+            Job.status == JobStatus.MATCHED,
+            Job.match_score >= s.match_threshold,
+            Job.selected_cv_id.is_(None),
+            _stage_retry_filter("prepare"),
+        ).order_by(Job.match_score.desc(), Job.id).limit(max(limit * 3, limit))
     ).all()
     for job in need_cv:
+        if (
+            time_budget_seconds is not None
+            and stats["examined"] > 0
+            and time.perf_counter() - started_call >= time_budget_seconds
+        ):
+            break
+        job_id = job.id
+        stats["examined"] += 1
         try:
             if select_best_cv(db, llm, job)["cv_id"]:
                 stats["cv_selected"] += 1
+            clear_job_failure(db, job_id, "prepare")
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            log.exception("CV selection failed for job %s", job.id)
+            log.exception("CV selection failed for job %s", job_id)
+            record_job_failure(db, job_id, "prepare", exc)
             stats["failed"] += 1
 
     if not prepare_materials:
+        stats["has_more"] = has_more_jobs(db, "prepare")
         return stats
 
     candidates = db.scalars(
-        select(Job).where(Job.status == JobStatus.MATCHED, Job.match_score >= s.prepare_threshold,
-                          Job.selected_cv_id.is_not(None)).order_by(Job.match_score.desc())
+        select(Job).where(
+            Job.status == JobStatus.MATCHED,
+            Job.match_score >= s.prepare_threshold,
+            Job.selected_cv_id.is_not(None),
+            _stage_retry_filter("prepare"),
+        ).order_by(Job.match_score.desc(), Job.id)
     ).all()
     todo = []
     for job in candidates:
@@ -109,21 +160,33 @@ def prepare_matched_jobs(db: Session, llm: OllamaClient, limit: int = 10, prepar
             stats["skipped"] += 1
         if len(todo) >= limit:
             break
+
     for job in todo:
+        if (
+            time_budget_seconds is not None
+            and stats["examined"] > 0
+            and time.perf_counter() - started_call >= time_budget_seconds
+        ):
+            break
+        job_id = job.id
+        stats["examined"] += 1
         try:
             prepare_application(db, llm, job)
+            clear_job_failure(db, job_id, "prepare")
             db.commit()
             stats["prepared"] += 1
         except (AppError, OllamaError) as exc:
             db.rollback()
-            log.warning("Preparation for job %s failed: %s", job.id, exc)
+            log.warning("Preparation for job %s failed: %s", job_id, exc)
+            record_job_failure(db, job_id, "prepare", exc)
             stats["failed"] += 1
-            if isinstance(exc, AppError) and exc.status_code == 422:
-                break  # profile incomplete: no point continuing
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            log.exception("Preparation for job %s failed", job.id)
+            log.exception("Preparation for job %s failed", job_id)
+            record_job_failure(db, job_id, "prepare", exc)
             stats["failed"] += 1
+
+    stats["has_more"] = has_more_jobs(db, "prepare")
     return stats
 
 

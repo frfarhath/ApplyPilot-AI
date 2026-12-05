@@ -8,6 +8,7 @@ import re
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -292,13 +293,22 @@ def get_or_create_application(
     )
 
     if not app:
-        app = Application(
-            job_id=job.id,
-            status=AppStatus.SAVED,
-        )
-        db.add(app)
-        db.flush()
-        log_event(db, app.id, "created")
+        try:
+            with db.begin_nested():
+                app = Application(
+                    job_id=job.id,
+                    status=AppStatus.SAVED,
+                )
+                db.add(app)
+                db.flush()
+            log_event(db, app.id, "created")
+        except IntegrityError:
+            # Another worker created the unique job application first.
+            app = db.scalar(
+                select(Application).where(Application.job_id == job.id)
+            )
+            if app is None:
+                raise
 
     return app
 
@@ -308,7 +318,9 @@ def _assert_editable(app: Application) -> None:
 
     if (
         app.status in AppStatus.POST_SUBMIT
-        or app.email_status in (EmailStatus.SENT, EmailStatus.SENDING)
+        or app.email_status in (
+            EmailStatus.SENT, EmailStatus.SENDING, EmailStatus.UNCERTAIN
+        )
     ):
         raise AppError(
             409,
